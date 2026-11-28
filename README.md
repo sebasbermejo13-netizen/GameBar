@@ -36,7 +36,7 @@ Lanzador de juegos para Windows, **minimalista y estilo consola**. Lleva el rat�
 
 🎬 Vídeos en HD: [la barra](docs/demo-barra.mp4) · [la ventana](docs/demo-ventana.mp4)
 
-> Los juegos de las imágenes son inventados (las carátulas están hechas para esta demo).
+> Las capturas usan mi biblioteca real. Las carátulas y los nombres de los juegos pertenecen a sus respectivos dueños; GameBar no tiene relación con ellos.
 
 ---
 
