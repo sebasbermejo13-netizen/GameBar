@@ -1,0 +1,8 @@
+*.update.exe
+*.update.exe.part
+*.old*.exe
+*.old.dll
+config.ini
+barra_tareas.json
+registro.txt
+Juegos/
