@@ -15,8 +15,9 @@ Lanzador de juegos para Windows, **minimalista y estilo consola**. Lleva el rat�
 
 - **Barra de juegos** que sale desde el borde que elijas: tarjetas cuadradas o verticales, nombres, flechas y desplazamiento.
 - **Ventana de inicio estilo consola** (PS5 / Switch): jugar, cambiar carátula, renombrar, ocultar, ordenar arrastrando.
-- **Juegos de Steam y Epic añadidos solos**, con la carátula oficial de Steam. Si desinstalas uno, desaparece solo.
-- **Tiempo de juego**: el de Steam lo lee de Steam; el resto lo apunta GameBar cuando cierras el juego.
+- **Juegos de Steam y Epic añadidos solos** (también con el launcher nuevo de Epic), con la carátula oficial de cada tienda. Si desinstalas uno, desaparece solo.
+- **Portadas que se actualizan solas**: cuando un juego estrena portada (nueva temporada de Fortnite, Apex…), GameBar pone la nueva. Si pusiste la tuya, no se toca.
+- **Tiempo de juego**: el de Steam y Epic lo leen de sus launchers; el resto lo apunta GameBar cuando cierras el juego.
 - **Barra de tareas personalizada** (transparente, acrílico, desenfoque, color…) sin tener TranslucentTB abierto.
 - **Tema claro, oscuro o automático**, en **español o inglés**.
 - **Actualizaciones automáticas** desde este repositorio.
@@ -74,9 +75,9 @@ Para que puedas comprobarlo tú mismo:
 - **El código es abierto**: todo está en la carpeta `src`. Si prefieres no fiarte del `.exe`, compílalo tú con `compilar.bat` (ver [sección 10](#10-compilar-desde-el-código)).
 - **Comprueba que el archivo no fue modificado**: en PowerShell ejecuta
   `Get-FileHash "GameBar.exe" -Algorithm SHA256`
-  y compara con este valor (versión 1.2.0):
-  `e9109d8e1f4ece5b22c7a49d55f9fd7e2480db43f3011c4cc57ecf0ecb075529`
-- GameBar no pide permisos de administrador y no instala nada fuera de su carpeta. Solo se conecta a internet para mirar si hay una versión nueva en GitHub (puedes desactivarlo) y para descargar las carátulas de tus juegos de Steam.
+  y compara con este valor (versión 1.3.0):
+  `cd122e8fed4b8464f133fddeabc2e513d0a0e8a2cbadc362bdaff9602c0dea28`
+- GameBar no pide permisos de administrador y no instala nada fuera de su carpeta. Solo se conecta a internet para mirar si hay una versión nueva en GitHub (puedes desactivarlo) y para descargar las carátulas de tus juegos de Steam y Epic.
 
 ---
 
@@ -86,7 +87,7 @@ Para que puedas comprobarlo tú mismo:
    - Arrastra accesos directos (del escritorio, del menú Inicio…) a la **ventana** o a la **barra**: en la barra se abre un hueco **+** donde los sueltes.
    - Botón **+** de la ventana.
    - **Steam y Epic**: se añaden solos (⚙ → GameBar → *Añadir solos los juegos instalados*).
-2. **Pon carátulas**: **Cambiar imagen** en la ventana (mejor verticales, 600×900). Las de Steam se ponen solas.
+2. **Pon carátulas**: **Cambiar imagen** en la ventana (mejor verticales, 600×900). Las de Steam y Epic se ponen solas y se actualizan cuando el juego cambia de portada.
 3. **Organiza**: arrastra las tarjetas de la fila para ordenarlas, **Ocultar** para que un juego quede siempre tras la flecha, y clic en el **nombre** (o **F2**) para renombrarlo.
 4. Lleva el ratón al **borde de arriba** de la pantalla (o el que elijas) con el escritorio a la vista: ¡ahí está tu barra!
 
@@ -156,7 +157,8 @@ GameBar está pensado para estar siempre abierto sin notarse:
 | Saber cuándo sacar la barra | Mira la posición del ratón cada 50 ms, solo mientras el borde se puede ver |
 | Jugando a pantalla completa | Windows le avisa al cambiar de ventana y la barra **deja de vigilar** el ratón |
 | Juegos instalados | **Avisos de Windows** cuando cambian las carpetas de Steam/Epic: nada de revisar cada X minutos |
-| Tiempo de juego | Steam ya lo cuenta (se lee al abrir la ventana); para el resto, Windows avisa al cerrar el juego |
+| Tiempo de juego | Steam y Epic ya lo cuentan (se lee al abrir la ventana); para el resto, Windows avisa al cerrar el juego |
+| Portadas nuevas | Se miran solo cuando el launcher cambia su lista (al actualizar el juego o abrir Epic): sin consultas periódicas |
 | Animaciones | Al ritmo de tu monitor (60, 144, 165 Hz…) y solo mientras algo se mueve |
 | Ventana de inicio | Proceso aparte: cerrada, no ocupa nada |
 
@@ -175,7 +177,7 @@ Juegos\                     tus accesos directos y carátulas (Nombre.jpg / .png
   ocultos.txt               juegos ocultos tras la flecha
   nombres.txt               nombres personalizados
   importados.txt            juegos añadidos de Steam/Epic
-  tiempo.txt                tiempo de juego (los que no son de Steam)
+  tiempo.txt                tiempo de juego (los que no son de Steam ni Epic)
 Componentes\ExplorerTAP.dll motor de la barra de tareas (de TranslucentTB)
 src\                        código fuente (C# WinForms)
 ```
