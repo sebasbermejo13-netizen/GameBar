@@ -189,7 +189,7 @@ namespace BarraJuegos
                     LoadGames();
                 };
                 watchGames = new FileSystemWatcher(dir) { NotifyFilter = NotifyFilters.FileName, SynchronizingObject = this };
-                FileSystemEventHandler onGame = (o, ev) => { if (Library.IsGameFile(ev.Name ?? "")) { gamesDebounce.Stop(); gamesDebounce.Start(); } };
+                FileSystemEventHandler onGame = (o, ev) => { string n = ev.Name ?? ""; if (Library.IsGameFile(n) || Library.CoverExts.Contains(Path.GetExtension(n).ToLowerInvariant())) { gamesDebounce.Stop(); gamesDebounce.Start(); } };   // juegos nuevos y portadas nuevas
                 watchGames.Created += onGame; watchGames.Deleted += onGame;
                 watchGames.Renamed += (o, ev) => onGame(o, ev);
                 watchGames.EnableRaisingEvents = true;

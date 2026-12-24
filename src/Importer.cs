@@ -1,7 +1,9 @@
 // Añade solos los juegos instalados de Steam y Epic Games a la carpeta Juegos.
 // - Steam: libraryfolders.vdf (todas las bibliotecas, en cualquier disco) + appmanifest_*.acf de cada juego.
 //   Se abre con steam://rungameid/<id>; carátula vertical oficial (600x900) de la caché de Steam o de su CDN.
-// - Epic: manifiestos *.item de ProgramData; se abre con com.epicgames.launcher://...; icono del propio juego.
+// - Epic: launcher nuevo (installations.jsonl + catálogo) y el antiguo (*.item de ProgramData);
+//   se abre con com.epicgames.launcher://...; portada vertical de la biblioteca de Epic.
+// - Las portadas oficiales se cambian solas cuando el launcher trae una nueva (temporadas).
 // - importados.txt recuerda lo añadido: si quitas un juego, no vuelve; si lo desinstalas, se quita solo.
 using System;
 using System.Collections;
@@ -29,6 +31,7 @@ namespace BarraJuegos
         {
             public string Key;      // steam:123 / epic:Fortnite
             public string Name, Url, Icon, AppId, SteamRoot;
+            public string CoverId, CoverLocal, CoverUrl;   // Epic: huella (md5), copia del launcher y web
         }
 
         // herramientas de Steam que no son juegos
@@ -63,11 +66,12 @@ namespace BarraJuegos
             steamLibsOk = true;
             string steam = SteamRoot();
             if (steam != null) { res.SteamFound = true; found.AddRange(SteamGames(steam)); }
-            string epic = EpicManifests();
-            if (epic != null) { res.EpicFound = true; found.AddRange(EpicGames(epic)); }
+            var epic = EpicGames();
+            if (epic != null) { res.EpicFound = true; found.AddRange(epic); }
             if (!res.SteamFound && !res.EpicFound) return;
 
-            var imported = ReadImported(dir);            // clave -> archivo
+            Dictionary<string, string> covers;
+            var imported = ReadImported(dir, out covers);   // clave -> archivo ; clave -> "huella|bytes" de la portada
             var installed = new HashSet<string>(found.Select(f => f.Key));
             var existing = Library.Files(dir);
             var existingNames = new HashSet<string>(existing.Select(f => Path.GetFileNameWithoutExtension(f.Name)), StringComparer.OrdinalIgnoreCase);
@@ -88,10 +92,15 @@ namespace BarraJuegos
                 string p = Path.Combine(dir, kv.Value);
                 if (File.Exists(p))
                 {
+                    // seguro extra: si el .exe del juego sigue en el disco, no está desinstalado
+                    // (p. ej. el launcher cambió de sitio sus listas, como hizo Epic con su launcher nuevo)
+                    string exe = ReadKey(p, "IconFile=");
+                    if (!string.IsNullOrEmpty(exe) && exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(exe)) continue;
                     try { File.Delete(p); res.Removed++; } catch { continue; }
                     Library.RemoveCovers(dir, Path.GetFileNameWithoutExtension(kv.Value));
                 }
                 imported.Remove(kv.Key);
+                covers.Remove(kv.Key);
                 changed = true;
             }
 
@@ -100,10 +109,19 @@ namespace BarraJuegos
                 string done;
                 if (imported.TryGetValue(g.Key, out done))                     // ya añadido (o quitado por ti)
                 {
-                    if (g.AppId != null && !string.IsNullOrEmpty(done))
+                    if (!string.IsNullOrEmpty(done) && File.Exists(Path.Combine(dir, done)))
                     {
-                        string cov = Path.Combine(dir, Path.GetFileNameWithoutExtension(done) + ".jpg");
-                        if (File.Exists(cov)) UpgradeCover(g.SteamRoot, g.AppId, cov, Path.Combine(dir, done));
+                        string name0 = Path.GetFileNameWithoutExtension(done);
+                        if (KeepCoverFresh(dir, name0, g, covers)) changed = true;
+                        if (g.AppId != null)
+                        {
+                            string cov = Path.Combine(dir, name0 + ".jpg");
+                            if (File.Exists(cov) && UpgradeCover(g.SteamRoot, g.AppId, cov, Path.Combine(dir, done)))
+                            {
+                                string sig = CoverSig(g);
+                                if (sig != null) { covers[g.Key] = sig + "|" + new FileInfo(cov).Length; changed = true; }
+                            }
+                        }
                     }
                     continue;
                 }
@@ -119,7 +137,7 @@ namespace BarraJuegos
                     if (!string.IsNullOrEmpty(g.Icon)) sb.Append("IconIndex=0\r\nIconFile=").Append(g.Icon).Append("\r\n");
                     string path = Path.Combine(dir, file);
                     // la carátula antes que el enlace, para que la barra lo pinte ya con ella
-                    if (g.AppId != null && Library.FindCover(dir, name) == null) SteamCover(g.SteamRoot, g.AppId, Path.Combine(dir, name + ".jpg"));
+                    if (Library.FindCover(dir, name) == null) PutCover(dir, name, g, covers);
                     File.WriteAllText(path, sb.ToString(), Encoding.Default);
                     File.SetCreationTimeUtc(path, DateTime.UtcNow);
                     existingNames.Add(name);
@@ -129,7 +147,88 @@ namespace BarraJuegos
                 }
                 catch { }
             }
-            if (changed) SaveImported(dir, imported);
+            if (changed) SaveImported(dir, imported, covers);
+        }
+
+        // ---------------- portadas que se actualizan solas ----------------
+        // Cada launcher marca su portada con una huella (Epic: el md5 de la imagen; Steam: la carpeta con hash
+        // de su caché). Si la huella cambia (nueva temporada de Fortnite, Apex...), se pone la nueva.
+        // Solo se cambia la portada que puso GameBar: si pusiste la tuya ("Cambiar imagen"), no se toca.
+
+        static bool KeepCoverFresh(string dir, string name, Found g, Dictionary<string, string> covers)
+        {
+            string sig = CoverSig(g);
+            if (sig == null) return false;                 // este launcher no dice nada de su portada
+            string cover = Library.FindCover(dir, name);
+            string rec;
+            covers.TryGetValue(g.Key, out rec);
+            string oldSig = null; long ownLen = -1;
+            if (rec != null)
+            {
+                int i = rec.LastIndexOf('|');
+                oldSig = i >= 0 ? rec.Substring(0, i) : rec;
+                if (i >= 0) long.TryParse(rec.Substring(i + 1), out ownLen);
+            }
+            if (cover == null) return PutCover(dir, name, g, covers);          // sin portada (o la quitaste): la oficial
+            if (rec == null)
+            {
+                // juego añadido por una versión anterior: se apunta la portada actual como nuestra
+                covers[g.Key] = sig + "|" + new FileInfo(cover).Length;
+                return true;
+            }
+            if (oldSig == sig) return false;
+            bool ours = ownLen > 0 && cover.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) && new FileInfo(cover).Length == ownLen;
+            if (!ours) { covers[g.Key] = sig + "|-1"; return true; }            // es tuya: se respeta
+            if (PutCover(dir, name, g, covers)) { Log.Write("Portada nueva: " + name); return true; }
+            return false;
+        }
+
+        static string CoverSig(Found g)
+        {
+            if (g.CoverId != null) return g.CoverId;
+            if (g.AppId != null) return SteamCoverSig(g.SteamRoot, g.AppId);
+            return null;
+        }
+
+        // escribe la portada oficial (a un temporal y luego se cambia, así la barra nunca lee media imagen)
+        static bool PutCover(string dir, string name, Found g, Dictionary<string, string> covers)
+        {
+            string dest = Path.Combine(dir, name + ".jpg");
+            string tmp = dest + ".nueva";
+            bool ok = false;
+            try
+            {
+                if (g.CoverId != null)
+                {
+                    // Epic: la que el launcher ya tiene guardada (600x800); si aún no la bajó, de su web
+                    if (g.CoverLocal != null && IsImage(g.CoverLocal)) { File.Copy(g.CoverLocal, tmp, true); ok = true; }
+                    if (!ok && g.CoverUrl != null)
+                        foreach (var u in new[] { g.CoverUrl + (g.CoverUrl.Contains("?") ? "&" : "?") + "w=600&h=800&resize=1&quality=high", g.CoverUrl })
+                            if (Download(u, tmp)) { ok = true; break; }
+                }
+                else if (g.AppId != null) ok = SteamCover(g.SteamRoot, g.AppId, tmp);
+                if (!ok) return false;
+                if (File.Exists(dest)) File.Replace(tmp, dest, null); else File.Move(tmp, dest);
+                string sig = CoverSig(g);
+                if (sig != null) covers[g.Key] = sig + "|" + new FileInfo(dest).Length;
+                return true;
+            }
+            catch (Exception ex) { Log.Write("Portada " + name + ": " + ex.Message); return false; }
+            finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+        }
+
+        static bool IsImage(string p)
+        {
+            try
+            {
+                if (!File.Exists(p) || new FileInfo(p).Length < 4000) return false;
+                using (var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    int a = fs.ReadByte(), b = fs.ReadByte();
+                    return (a == 0xFF && b == 0xD8) || (a == 0x89 && b == 0x50);   // JPG o PNG
+                }
+            }
+            catch { return false; }
         }
 
         // ---------------- Steam ----------------
@@ -246,6 +345,12 @@ namespace BarraJuegos
                             Add(Path.Combine(lib, "steamapps"), "*.*", true);
                     string epic = EpicManifests();
                     if (epic != null) Add(epic, "*.item", false);
+                    string egl = EglRoot();
+                    if (egl != null)
+                    {
+                        Add(egl, "installations.jsonl", false);                                         // instalar, actualizar, desinstalar
+                        Add(Path.Combine(Path.Combine(egl, "cache"), "prod"), "catalog-cache.json", false);  // portadas nuevas
+                    }
                 }
             }
 
@@ -292,33 +397,63 @@ namespace BarraJuegos
             return m.Success ? m.Groups[1].Value.Replace("\\\\", "\\").Replace("\\\"", "\"") : null;
         }
 
-        // carátula: primero la que Steam ya tiene guardada; si no, la de su web
-        static void SteamCover(string root, string id, string dest)
+        // carátula de Steam: primero la de su web (600x900, nítida); si no hay internet, la que Steam guarda en el PC
+        static bool SteamCover(string root, string id, string dest)
         {
-            // primero la de la web (600x900, nítida); si no hay internet, la que Steam guarda en el PC (más pequeña)
             string cdn = Environment.GetEnvironmentVariable("GAMEBAR_TEST_CDN");
-            var urls = cdn != null
-                ? new[] { cdn + "/" + id + "/library_600x900_2x.jpg", cdn + "/" + id + "/library_600x900.jpg" }
-                : CoverUrls(id);
+            var urls = new List<string>();
+            string local = SteamLocalCover(root, id);
+            // la caché nueva de Steam guarda cada imagen en una carpeta con el mismo hash que su web: así se pide justo esa
+            string hash = local != null ? Path.GetFileName(Path.GetDirectoryName(local)) : null;
+            if (hash != null && hash.Length == 40 && cdn == null)
+                foreach (var f in new[] { "library_600x900_2x.jpg", "library_capsule_2x.jpg" })
+                    urls.Add("https://shared.steamstatic.com/store_item_assets/steam/apps/" + id + "/" + hash + "/" + f);
+            if (cdn != null) urls.AddRange(new[] { cdn + "/" + id + "/library_600x900_2x.jpg", cdn + "/" + id + "/library_600x900.jpg" });
+            else urls.AddRange(CoverUrls(id));
             foreach (var u in urls)
-                if (Download(u, dest)) return;
-
+                if (Download(u, dest)) return true;
             try
             {
-                string cache = Path.Combine(root, "appcache", "librarycache");
-                var candidates = new List<string> { Path.Combine(cache, id + "_library_600x900.jpg") };
-                string sub = Path.Combine(cache, id);
-                if (Directory.Exists(sub))
-                    candidates.AddRange(Directory.GetFiles(sub, "library_600x900*.jpg", SearchOption.AllDirectories));
-                foreach (var c in candidates)
-                    if (File.Exists(c) && new FileInfo(c).Length > 4000) { File.Copy(c, dest, true); return; }
+                if (local != null && new FileInfo(local).Length > 4000) { File.Copy(local, dest, true); return true; }
             }
             catch { }
+            return false;
+        }
+
+        // la portada vertical que Steam tiene guardada (la más reciente si hay varias)
+        static string SteamLocalCover(string root, string id)
+        {
+            try
+            {
+                if (root == null) return null;
+                string cache = Path.Combine(root, "appcache", "librarycache");
+                var candidates = new List<string>();
+                string flat = Path.Combine(cache, id + "_library_600x900.jpg");
+                if (File.Exists(flat)) candidates.Add(flat);
+                string sub = Path.Combine(cache, id);
+                if (Directory.Exists(sub))
+                {
+                    // Steam antiguo: library_600x900.jpg ; Steam actual: <hash>\library_capsule.jpg
+                    candidates.AddRange(Directory.GetFiles(sub, "library_600x900*.jpg", SearchOption.AllDirectories));
+                    candidates.AddRange(Directory.GetFiles(sub, "library_capsule*.jpg", SearchOption.AllDirectories));
+                }
+                return candidates.OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+            }
+            catch { return null; }
+        }
+
+        // huella de la portada de Steam: cambia cuando Steam baja arte nuevo
+        static string SteamCoverSig(string root, string id)
+        {
+            string p = SteamLocalCover(root, id);
+            if (p == null) return null;
+            try { return "s:" + Path.GetFileName(Path.GetDirectoryName(p)) + ":" + new FileInfo(p).Length; }
+            catch { return null; }
         }
 
         // carátulas pequeñas que pusimos antes desde la caché de Steam: se cambian por la buena cuando se pueda.
         // Solo si el archivo es idéntico al de la caché (si pusiste tu propia imagen, no se toca).
-        static void UpgradeCover(string root, string id, string cover, string link)
+        static bool UpgradeCover(string root, string id, string cover, string link)
         {
             try
             {
@@ -330,14 +465,14 @@ namespace BarraJuegos
                 var candidates = new List<string> { Path.Combine(cache, id + "_library_600x900.jpg") };
                 string sub = Path.Combine(cache, id);
                 if (Directory.Exists(sub)) candidates.AddRange(Directory.GetFiles(sub, "library_600x900*.jpg", SearchOption.AllDirectories));
-                if (!ours && !candidates.Any(c => File.Exists(c) && new FileInfo(c).Length == len && File.ReadAllBytes(c).SequenceEqual(File.ReadAllBytes(cover)))) return;
+                if (!ours && !candidates.Any(c => File.Exists(c) && new FileInfo(c).Length == len && File.ReadAllBytes(c).SequenceEqual(File.ReadAllBytes(cover)))) return false;
                 int w;
                 using (var fs = File.OpenRead(cover))
                 using (var img = System.Drawing.Image.FromStream(fs, false, false)) w = img.Width;
-                if (w >= 500) return;
+                if (w >= 500) return false;
                 string tmp = cover + ".nueva";
                 string cdn = Environment.GetEnvironmentVariable("GAMEBAR_TEST_CDN");
-                if (!upgradeTried.Add(id)) return;   // una vez por sesión
+                if (!upgradeTried.Add(id)) return false;   // una vez por sesión
                 var urls = cdn != null ? new[] { cdn + "/" + id + "/library_600x900_2x.jpg", cdn + "/" + id + "/library_600x900.jpg" } : CoverUrls(id);
                 foreach (var u in urls)
                 {
@@ -348,10 +483,11 @@ namespace BarraJuegos
                     if (nw <= w) { File.Delete(tmp); continue; }
                     File.Copy(tmp, cover, true); File.Delete(tmp);
                     Log.Write("Carátula mejorada: " + Path.GetFileName(cover) + " (" + nw + " px)");
-                    return;
+                    return true;
                 }
             }
             catch (Exception ex) { Log.Write("Carátula " + id + ": " + ex.Message); }
+            return false;
         }
 
         static readonly HashSet<string> upgradeTried = new HashSet<string>();
@@ -389,7 +525,10 @@ namespace BarraJuegos
                 bool ok = fi.Length > 4000;
                 if (ok)
                     using (var fs = File.OpenRead(part))
-                        ok = fs.ReadByte() == 0xFF && fs.ReadByte() == 0xD8;   // es un JPG
+                    {
+                        int a = fs.ReadByte(), b = fs.ReadByte();
+                        ok = (a == 0xFF && b == 0xD8) || (a == 0x89 && b == 0x50);   // es un JPG o PNG
+                    }
                 if (!ok) { File.Delete(part); return false; }
                 if (File.Exists(dest)) File.Delete(dest);
                 File.Move(part, dest);
@@ -421,6 +560,18 @@ namespace BarraJuegos
         }
 
         // ---------------- Epic Games ----------------
+        // Launcher nuevo (2026, "eglv2"): %LOCALAPPDATA%\com.epicgames.eglv2
+        //   installations.jsonl  -> una línea por cambio de cada instalación (la última manda)
+        //   cache\prod\catalog-cache.json -> nombre y portadas (keyImages) de cada juego
+        //   images\<md5>.jpg     -> las portadas que el launcher ya bajó (600x800)
+        // Launcher antiguo: manifiestos *.item en ProgramData. Se leen los dos.
+
+        public static string EglRoot()
+        {
+            string test = Environment.GetEnvironmentVariable("GAMEBAR_TEST_EGL");
+            string p = test ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "com.epicgames.eglv2");
+            return File.Exists(Path.Combine(p, "installations.jsonl")) ? p : null;
+        }
 
         static string EpicManifests()
         {
@@ -429,7 +580,168 @@ namespace BarraJuegos
             return Directory.Exists(p) ? p : null;
         }
 
-        static IEnumerable<Found> EpicGames(string dir)
+        // null si no hay ningún launcher de Epic
+        static List<Found> EpicGames()
+        {
+            string egl = EglRoot(), v1 = EpicManifests();
+            if (egl == null && v1 == null) return null;
+            var list = new List<Found>();
+            if (egl != null) list.AddRange(EpicV2(egl));
+            if (v1 != null)
+                foreach (var f in EpicV1(v1))
+                    if (!list.Any(x => x.Key.Equals(f.Key, StringComparison.OrdinalIgnoreCase))) list.Add(f);
+            return list;
+        }
+
+        static string ReadShared(string p)
+        {
+            using (var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var r = new StreamReader(fs, Encoding.UTF8))
+                return r.ReadToEnd();
+        }
+
+        static List<Found> EpicV2(string root)
+        {
+            var list = new List<Found>();
+            string text;
+            try { text = ReadShared(Path.Combine(root, "installations.jsonl")); } catch { return list; }
+            var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            var last = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+            var order = new List<string>();
+            var everComplete = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var line in text.Split('\n'))
+            {
+                if (line.Trim().Length == 0) continue;
+                Dictionary<string, object> d = null;
+                try { d = js.DeserializeObject(line) as Dictionary<string, object>; } catch { }
+                if (d == null) continue;
+                string id = Str(d, "installationId");
+                if (id.Length == 0) continue;                                      // cabecera
+                if (!last.ContainsKey(id)) order.Add(id);
+                last[id] = d;
+                if (Str(d, "complete").Equals("True", StringComparison.OrdinalIgnoreCase)) everComplete.Add(id);
+            }
+            string catalog = null;
+            foreach (var id in order)
+            {
+                var d = last[id];
+                // desinstalado o a medio instalar por primera vez (mientras se actualiza sigue contando como instalado)
+                if (Flag(d, "removed") || Flag(d, "deleted") || Flag(d, "uninstalled") || !everComplete.Contains(id)) continue;
+                string plat = Str(d, "platform");
+                if (plat.Length > 0 && !plat.Equals("Windows", StringComparison.OrdinalIgnoreCase)) continue;
+                string dirG = Str(d, "dir"), le = Str(d, "launchExecutable"), ns = Str(d, "namespace"), item = Str(d, "itemId"), app = Str(d, "artifactId");
+                if (app.Length == 0 || dirG.Length == 0 || !Directory.Exists(dirG)) continue;
+                string exe = null;
+                if (le.Length > 0)
+                {
+                    string p = Path.Combine(dirG, le.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar));
+                    if (!File.Exists(p)) continue;                                   // sin el juego en el disco no se añade
+                    exe = p;
+                }
+                if (exe == null) exe = MainExe(dirG);
+
+                var g = new Found { Key = "epic:" + app, Icon = exe };
+                g.Url = ns.Length > 0 && item.Length > 0
+                    ? "com.epicgames.launcher://apps/" + ns + "%3A" + item + "%3A" + app + "?action=launch&silent=true"
+                    : "com.epicgames.launcher://apps/" + app + "?action=launch&silent=true";
+
+                // nombre y portada del catálogo que guarda el launcher
+                if (catalog == null) { try { catalog = ReadShared(Path.Combine(root, @"cache\prod\catalog-cache.json".Replace('\\', Path.DirectorySeparatorChar))); } catch { catalog = ""; } }
+                var it = item.Length > 0 ? CatalogItem(catalog, item, js) : null;
+                if (it != null)
+                {
+                    if (!IsGame(it)) continue;                                       // Unreal Engine y demás
+                    g.Name = Str(it, "title");
+                    PickCover(it, root, g);
+                }
+                if (string.IsNullOrEmpty(g.Name)) g.Name = Path.GetFileName(dirG.TrimEnd('\\', '/'));
+                list.Add(g);
+            }
+            return list;
+        }
+
+        // saca solo el juego que interesa del catálogo (sin convertir los 600 KB enteros: menos memoria)
+        static Dictionary<string, object> CatalogItem(string catalog, string itemId, JavaScriptSerializer js)
+        {
+            if (string.IsNullOrEmpty(catalog)) return null;
+            var m = Regex.Match(catalog, "\"" + Regex.Escape(itemId) + "\"\\s*:\\s*\\{");
+            if (!m.Success) return null;
+            int start = m.Index + m.Length - 1, depth = 0;
+            bool str = false;
+            for (int i = start; i < catalog.Length; i++)
+            {
+                char c = catalog[i];
+                if (str) { if (c == '\\') i++; else if (c == '"') str = false; continue; }
+                if (c == '"') str = true;
+                else if (c == '{') depth++;
+                else if (c == '}' && --depth == 0)
+                {
+                    try
+                    {
+                        var o = js.DeserializeObject(catalog.Substring(start, i - start + 1)) as Dictionary<string, object>;
+                        object inner;
+                        if (o != null && o.TryGetValue("item", out inner) && inner is Dictionary<string, object>) return (Dictionary<string, object>)inner;
+                        return o;
+                    }
+                    catch { return null; }
+                }
+            }
+            return null;
+        }
+
+        static bool IsGame(Dictionary<string, object> it)
+        {
+            object cats;
+            if (!it.TryGetValue("categories", out cats) || !(cats is IEnumerable) || cats is string) return true;
+            bool any = false;
+            foreach (var c in (IEnumerable)cats)
+            {
+                var cd = c as Dictionary<string, object>;
+                string path = cd != null ? Str(cd, "path") : c as string;
+                if (string.IsNullOrEmpty(path)) continue;
+                any = true;
+                if (path.Equals("games", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return !any;
+        }
+
+        // la portada vertical: la misma que enseña la biblioteca de Epic
+        static readonly string[] TallTypes = { "DieselGameBoxTall", "OfferImageTall", "CodeRedemption_340x440", "Thumbnail", "DieselStoreFrontTall" };
+
+        static void PickCover(Dictionary<string, object> it, string root, Found g)
+        {
+            object ki;
+            if (!it.TryGetValue("keyImages", out ki) || !(ki is IEnumerable)) return;
+            var imgs = ((IEnumerable)ki).OfType<Dictionary<string, object>>().ToList();
+            foreach (var t in TallTypes)
+            {
+                var im = imgs.FirstOrDefault(x => Str(x, "type").Equals(t, StringComparison.OrdinalIgnoreCase));
+                if (im == null) continue;
+                long w, h;
+                long.TryParse(Str(im, "width"), out w); long.TryParse(Str(im, "height"), out h);
+                if (w > 0 && h > 0 && h <= w) continue;                              // no es vertical
+                string url = Str(im, "url"), md5 = Str(im, "md5");
+                if (url.Length == 0) continue;
+                g.CoverUrl = url;
+                g.CoverId = "e:" + (md5.Length > 0 ? md5 : url);
+                if (md5.Length > 0)
+                {
+                    string local = Path.Combine(Path.Combine(root, "images"), md5 + ".jpg");
+                    if (File.Exists(local)) g.CoverLocal = local;
+                }
+                return;
+            }
+        }
+
+        static string Str(Dictionary<string, object> d, string k)
+        {
+            object v;
+            return d != null && d.TryGetValue(k, out v) && v != null ? v.ToString() : "";
+        }
+
+        static bool Flag(Dictionary<string, object> d, string k) { return Str(d, k).Equals("True", StringComparison.OrdinalIgnoreCase); }
+
+        static IEnumerable<Found> EpicV1(string dir)
         {
             string[] items;
             try { items = Directory.GetFiles(dir, "*.item"); } catch { yield break; }
@@ -439,7 +751,7 @@ namespace BarraJuegos
                 Dictionary<string, object> d = null;
                 try { d = js.DeserializeObject(File.ReadAllText(it)) as Dictionary<string, object>; } catch { }
                 if (d == null) continue;
-                Func<string, string> S = k => d.ContainsKey(k) && d[k] != null ? d[k].ToString() : "";
+                Func<string, string> S = k => Str(d, k);
                 if (S("bIsIncompleteInstall").Equals("True", StringComparison.OrdinalIgnoreCase)) continue;
                 object cats;
                 if (d.TryGetValue("AppCategories", out cats) && cats is IEnumerable && !(cats is string))
@@ -463,6 +775,39 @@ namespace BarraJuegos
                 if (exe == null && loc.Length > 0) exe = MainExe(loc);
                 yield return new Found { Key = "epic:" + app, Name = name, Url = url, Icon = exe };
             }
+        }
+
+        // ---------------- Epic: horas jugadas (las cuenta el launcher nuevo) ----------------
+
+        static Dictionary<string, long> epicTime;
+        static string epicTimeKey;
+
+        // segundos jugados por juego (clave: el nombre de app, p. ej. "Fortnite"); null si no hay datos
+        public static Dictionary<string, long> EpicPlaytime()
+        {
+            string root = EglRoot();
+            if (root == null) return null;
+            string file = null;
+            try
+            {
+                string acc = Path.Combine(Path.Combine(Path.Combine(root, "cache"), "prod"), "account");
+                if (Directory.Exists(acc))
+                    file = Directory.GetDirectories(acc).Select(d => Path.Combine(d, "playtime-cache.json"))
+                        .Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+            }
+            catch { }
+            if (file == null) return null;
+            string key = file + "|" + File.GetLastWriteTimeUtc(file).Ticks;
+            if (key == epicTimeKey && epicTime != null) return epicTime;
+            var res = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (Match m in Regex.Matches(ReadShared(file), "\"artifactId\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"totalTime\"\\s*:\\s*(\\d+)"))
+                    res[m.Groups[1].Value] = long.Parse(m.Groups[2].Value);
+            }
+            catch { }
+            epicTime = res; epicTimeKey = key;
+            return res;
         }
 
         // ---------------- utilidades ----------------
@@ -496,32 +841,51 @@ namespace BarraJuegos
             return u;
         }
 
-        static Dictionary<string, string> ReadImported(string dir)
+        // importados.txt: "clave|archivo" o "clave|archivo|huella de la portada|bytes de nuestra portada"
+        static Dictionary<string, string> ReadImported(string dir, out Dictionary<string, string> covers)
         {
             var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            covers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 string p = Path.Combine(dir, ImportedFile);
                 if (File.Exists(p))
                     foreach (var l in File.ReadAllLines(p))
                     {
-                        int i = l.IndexOf('|');
-                        if (i > 0) d[l.Substring(0, i)] = l.Substring(i + 1);
+                        var parts = l.Split('|');
+                        if (parts.Length < 2 || parts[0].Length == 0) continue;
+                        d[parts[0]] = parts[1];
+                        if (parts.Length >= 4) covers[parts[0]] = parts[2] + "|" + parts[3];
                     }
             }
             catch { }
             return d;
         }
 
-        static void SaveImported(string dir, Dictionary<string, string> d)
+        static void SaveImported(string dir, Dictionary<string, string> d, Dictionary<string, string> covers)
         {
             try
             {
                 string p = Path.Combine(dir, ImportedFile), tmp = p + ".tmp";
-                File.WriteAllLines(tmp, d.OrderBy(kv => kv.Key).Select(kv => kv.Key + "|" + kv.Value).ToArray());
+                File.WriteAllLines(tmp, d.OrderBy(kv => kv.Key).Select(kv =>
+                {
+                    string c;
+                    return kv.Key + "|" + kv.Value + (covers.TryGetValue(kv.Key, out c) && !string.IsNullOrEmpty(kv.Value) ? "|" + c : "");
+                }).ToArray());
                 if (File.Exists(p)) File.Replace(tmp, p, null); else File.Move(tmp, p);
             }
             catch { }
+        }
+
+        static string ReadKey(string file, string prefix)
+        {
+            try
+            {
+                foreach (var l in File.ReadAllLines(file, Encoding.Default))
+                    if (l.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return l.Substring(prefix.Length).Trim();
+            }
+            catch { }
+            return null;
         }
     }
 }

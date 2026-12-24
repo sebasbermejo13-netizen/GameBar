@@ -1,5 +1,6 @@
 // Tiempo de juego, sin vigilar nada en segundo plano:
 // - Steam ya lo cuenta: se lee su número (localconfig.vdf) solo cuando abres la ventana de GameBar.
+// - Epic (launcher nuevo) también: playtime-cache.json, leído igual, solo al abrir la ventana.
 // - El resto: al abrir un juego desde GameBar se le pide a Windows que avise cuando se cierre
 //   (espera del sistema, cero CPU mientras juegas) y entonces se apunta la partida en tiempo.txt.
 using System;
@@ -55,7 +56,17 @@ namespace BarraJuegos
                     return steam != null && steam.TryGetValue(appId, out si) ? si : null;
                 }
                 Info oi;
-                return Own(dir).TryGetValue(Path.GetFileName(gamePath), out oi) ? oi : null;
+                Own(dir).TryGetValue(Path.GetFileName(gamePath), out oi);
+                // Epic (launcher nuevo) también cuenta las horas: se usa su total, y la última partida de GameBar
+                string epicApp = EpicApp(gamePath);
+                if (epicApp != null)
+                {
+                    var ep = Importer.EpicPlaytime();
+                    long secs;
+                    if (ep != null && ep.TryGetValue(epicApp, out secs) && secs > (oi != null ? oi.Seconds : 0))
+                        return new Info { Seconds = secs, Last = oi != null ? oi.Last : DateTime.MinValue };
+                }
+                return oi;
             }
             catch { return null; }
         }
@@ -69,6 +80,21 @@ namespace BarraJuegos
                 {
                     var m = Regex.Match(l, @"^URL=steam://(?:rungameid|run)/(\d+)", RegexOptions.IgnoreCase);
                     if (m.Success) return m.Groups[1].Value;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        static string EpicApp(string gamePath)
+        {
+            if (!gamePath.EndsWith(".url", StringComparison.OrdinalIgnoreCase)) return null;
+            try
+            {
+                foreach (var l in File.ReadAllLines(gamePath))
+                {
+                    var m = Regex.Match(l, @"^URL=com\.epicgames\.launcher://apps/(?:[^?]*%3A)?([^?%/]+)", RegexOptions.IgnoreCase);
+                    if (m.Success) return Uri.UnescapeDataString(m.Groups[1].Value);
                 }
             }
             catch { }

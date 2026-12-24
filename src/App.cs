@@ -12,8 +12,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("GameBar")]
 [assembly: System.Reflection.AssemblyProduct("GameBar")]
-[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
 
 namespace BarraJuegos
 {
@@ -230,6 +230,11 @@ namespace BarraJuegos
         readonly LayeredForm strip = new LayeredForm();
         readonly LayeredForm prevArrow = new LayeredForm(), nextArrow = new LayeredForm();
         readonly LayeredForm dropWin = new LayeredForm();   // casilla "+" para soltar al arrastrar
+        // franja invisible en el borde (solo mientras arrastras algo cerca): Windows le dice qué llevas,
+        // y la barra solo se abre si es un acceso directo (no al seleccionar en el escritorio ni con carpetas)
+        readonly LayeredForm dropProbe = new LayeredForm();
+        Bitmap probeBmp;
+        bool probeOn, probeRejected;
         GameItem dropItem;
         bool dragMode, dropHot;
         int dropAt = -1;          // posición donde se insertará el juego que se arrastra
@@ -263,6 +268,12 @@ namespace BarraJuegos
         float step, lineStart, depthC, regionStart, regionEnd;
         int per, maxScroll, scrollTarget;
         int shownCount;           // juegos no ocultos (los ocultos van al final, tras la flecha)
+        // reordenar en la barra: mantener pulsada una tarjeta y moverla a un lado
+        int pressIdx = -1, reorderIdx = -1, reorderSlot;
+        Point pressPt;
+        float grabOff, dragRel;
+        DateTime? dragOutSince;   // arrastrando un acceso directo fuera de la barra: se cierra al poco
+        DateTime reorderDoneAt = DateTime.MinValue;
         float scroll;
         Point probe;
         int dirX, dirY, flyDist;
@@ -281,10 +292,13 @@ namespace BarraJuegos
 
         public void Start()
         {
-            var h = strip.Handle; h = prevArrow.Handle; h = nextArrow.Handle; h = dropWin.Handle;
+            var h = strip.Handle; h = prevArrow.Handle; h = nextArrow.Handle; h = dropWin.Handle; h = dropProbe.Handle;
             prevArrow.Owner = strip; nextArrow.Owner = strip; dropWin.Owner = strip;
             HookDrop(strip);
             HookDrop(dropWin);
+            dropProbe.AllowDrop = true;
+            dropProbe.DragEnter += OnProbeDrag;
+            dropProbe.DragOver += OnProbeDrag;
             foreach (var a in new[] { prevArrow, nextArrow })
                 a.MouseWheel += OnWheel;
 
@@ -582,7 +596,20 @@ namespace BarraJuegos
                     inRange = p.Y >= zone.Top && p.Y <= zone.Bottom;
                     pr = new Native.POINT { X = probe.X, Y = p.Y };
                 }
-                if (!atEdge || !(inRange || leftDown)) { armed = true; topSince = null; return; }
+                if (leftDown)
+                {
+                    // con el botón pulsado nunca se abre sola: solo si llevas un acceso directo hacia el centro del borde
+                    bool near = horiz ? (cfg.Side == 0 ? p.Y <= b.Top + ProbeReach : p.Y >= b.Bottom - 1 - ProbeReach)
+                                      : (cfg.Side == 2 ? p.X <= b.Left + ProbeReach : p.X >= b.Right - 1 - ProbeReach);
+                    if (!atEdge) armed = true;
+                    topSince = null;
+                    if (!near || !inRange || probeRejected) { HideProbe(); return; }
+                    if (!probeOn && DesktopAt(pr)) ShowProbe();
+                    return;
+                }
+                probeRejected = false;
+                if (probeOn) HideProbe();
+                if (!atEdge || !inRange) { armed = true; topSince = null; return; }
                 if (!DesktopAt(pr)) { topSince = null; return; } // solo si ahí se ve el escritorio
                 if (!armed) return;
                 if (topSince == null) { topSince = now; return; }
@@ -598,6 +625,16 @@ namespace BarraJuegos
             }
             else if (leftDown) dragReleased = DateTime.MinValue;
 
+            // arrastrando un acceso directo: si te alejas de la barra, se quita el + y se cierra
+            if (dragMode && state != State.Closing)
+            {
+                if (!OverBar(p.X, p.Y))
+                {
+                    if (dragOutSince == null) dragOutSince = now;
+                    else if ((now - dragOutSince.Value).TotalMilliseconds > 250) { dragOutSince = null; dragMode = false; Close(); }
+                }
+                else dragOutSince = null;
+            }
             if (state != State.Closing)
             {
                 if (!leftDown && !dragMode && !zone.Contains(p.X, p.Y)) Close();
@@ -622,7 +659,16 @@ namespace BarraJuegos
                 if (Math.Abs(scrollTarget - scroll) < 0.004f) scroll = scrollTarget;
             }
 
-            if (state == State.Open || state == State.Opening) SetHover(HitTest(p.X, p.Y));
+            if (pressIdx >= 0)
+            {
+                if (!leftDown) { if (reorderIdx >= 0) CommitReorder(); pressIdx = -1; }
+                else if (reorderIdx < 0 && state == State.Open && pressIdx < wins.Count)
+                {
+                    float moved = horiz ? Math.Abs(p.X - pressPt.X) : Math.Abs(p.Y - pressPt.Y);
+                    if (moved >= Painter.D(12)) StartReorder();
+                }
+            }
+            if (state == State.Open || state == State.Opening) SetHover(reorderIdx >= 0 ? reorderIdx : HitTest(p.X, p.Y));
             UpdateHover(dt);
             Place(now);
         }
@@ -640,7 +686,7 @@ namespace BarraJuegos
             int n = wins.Count;
 
             // al arrastrar un juego: hueco donde está el ratón
-            bool canDrop = dragMode && n > 0 && items.Count > 0 && !items[0].IsPlaceholder;
+            bool canDrop = dragMode && n > 0 && items.Count > 0 && !items[0].IsPlaceholder && CursorOverBar();
             if (canDrop)
             {
                 Native.POINT cp;
@@ -652,11 +698,32 @@ namespace BarraJuegos
             else dropAt = -1;
             float k2 = Math.Min(1f, dt / 70f);
 
+            // reordenando: la tarjeta va con el ratón y las demás le dejan hueco
+            bool reordering = reorderIdx >= 0 && reorderIdx < n && !canDrop;
+            if (reordering)
+            {
+                Native.POINT cp;
+                Native.GetCursorPos(out cp);
+                int lo, hi;
+                ReorderGroup(reorderIdx, n, out lo, out hi);
+                float rc = ((horiz ? cp.X : cp.Y) - grabOff - lineStart) / step;
+                float minR = Math.Max(lo - scroll, -0.35f), maxR = Math.Min(hi - scroll, per - 0.65f);
+                dragRel = Math.Max(minR, Math.Min(maxR, rc));
+                reorderSlot = Math.Max(lo, Math.Min(hi, (int)Math.Floor(dragRel + scroll + 0.5f)));
+            }
+
             for (int i = 0; i < n; i++)
             {
                 var w = wins[i];
                 float shTarget = canDrop && i >= dropAt ? 1 : 0;
-                if (w.Sh != shTarget) { w.Sh += (shTarget - w.Sh) * k2; if (Math.Abs(w.Sh - shTarget) < 0.01f) w.Sh = shTarget; }
+                if (reordering && i != reorderIdx)
+                {
+                    int pos = i - (i > reorderIdx ? 1 : 0);
+                    if (pos >= reorderSlot) pos++;
+                    shTarget = pos - i;
+                }
+                if (reordering && i == reorderIdx) w.Sh = dragRel - (i - scroll);        // pegada al ratón
+                else if (w.Sh != shTarget) { w.Sh += (shTarget - w.Sh) * k2; if (Math.Abs(w.Sh - shTarget) < 0.01f) w.Sh = shTarget; }
 
                 float rel = i - scroll + w.Sh;
                 float along = lineStart + rel * step;
@@ -845,6 +912,7 @@ namespace BarraJuegos
         {
             dragMode = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0;   // se abrió arrastrando algo
             dragReleased = DateTime.MinValue;
+            dragOutSince = null;
             armed = false;
             topSince = null;
             EnsureItems();
@@ -931,7 +999,9 @@ namespace BarraJuegos
                 w.FreeCanvas();
             }
             prevArrow.Hide(); nextArrow.Hide(); dropWin.Hide();
+            HideProbe();
             dragMode = false;
+            pressIdx = reorderIdx = -1;
             strip.Hide();
             GoIdle();
             TrimSoon();
@@ -1094,8 +1164,64 @@ namespace BarraJuegos
 
         // ---------------- Clic ----------------
 
+        void OnCardMouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left || state != State.Open) return;
+            Point p = Cursor.Position;
+            int i = HitTest(p.X, p.Y);
+            if (i < 0 || i >= items.Count || items[i].IsPlaceholder) return;
+            pressIdx = i;
+            pressPt = p;
+        }
+
+        void StartReorder()
+        {
+            reorderIdx = pressIdx;
+            var w = wins[reorderIdx];
+            float center = lineStart + (reorderIdx - scroll + w.Sh) * step;
+            grabOff = (horiz ? pressPt.X : pressPt.Y) - center;      // se agarra por donde la cogiste
+            reorderSlot = reorderIdx;
+            dragRel = reorderIdx - scroll;
+            w.BringToTop();
+            GoActive();
+        }
+
+        // los ocultos van siempre detrás de la flecha: cada tarjeta se mueve solo entre las de su grupo
+        void ReorderGroup(int i, int n, out int lo, out int hi)
+        {
+            int shown = Math.Min(shownCount, n);
+            if (i < shown) { lo = 0; hi = shown - 1; } else { lo = shown; hi = n - 1; }
+        }
+
+        void CommitReorder()
+        {
+            int d = reorderIdx, slot = reorderSlot;
+            float rel = dragRel;
+            reorderIdx = -1;
+            pressIdx = -1;
+            reorderDoneAt = Clock.Now;
+            if (d < 0 || d >= items.Count || d >= wins.Count) return;
+            if (slot == d) return;                                   // se queda donde estaba (vuelve suave a su sitio)
+            int lo, hi;
+            ReorderGroup(d, items.Count, out lo, out hi);
+            var bar = items.Select(x => Path.GetFileName(x.Path)).ToList();
+            var names = Library.MoveInOrder(Library.Files(gamesDir).Select(f => f.Name).ToList(), bar, d, slot, lo, hi);
+            Library.SaveOrder(gamesDir, names);
+            signature = null;
+            float keepScroll = scroll;
+            ShowStatic();
+            scroll = keepScroll;
+            // todas ya están en su sitio; la que soltaste baja suave desde donde la dejaste
+            foreach (var w in wins) w.Sh = 0;
+            if (slot < wins.Count) wins[slot].Sh = rel - (slot - scroll);
+            Place(Clock.Now);
+        }
+
         void OnCardMouseUp(object sender, MouseEventArgs e)
         {
+            if (reorderIdx >= 0) { CommitReorder(); return; }
+            pressIdx = -1;
+            if ((Clock.Now - reorderDoneAt).TotalMilliseconds < 400) return;   // acabas de soltar una que movías: no se abre
             Point p = Cursor.Position;
             int i = HitTest(p.X, p.Y);
             if (i < 0 || i >= items.Count) return;
@@ -1156,6 +1282,58 @@ namespace BarraJuegos
 
         // ---------------- Arrastrar y soltar ----------------
 
+        const int ProbeReach = 260;   // a esta distancia del borde ya se pone la franja (así la cruzas al subir)
+
+        void ShowProbe()
+        {
+            int t = Math.Max(4, (int)Math.Round(6 * UI.S));
+            Rectangle r = zone, b = screen;
+            switch (cfg.Side)
+            {
+                case 1: r = new Rectangle(zone.Left, b.Bottom - t, zone.Width, t); break;
+                case 2: r = new Rectangle(b.Left, zone.Top, t, zone.Height); break;
+                case 3: r = new Rectangle(b.Right - t, zone.Top, t, zone.Height); break;
+                default: r = new Rectangle(zone.Left, b.Top, zone.Width, t); break;
+            }
+            if (r.Width <= 0 || r.Height <= 0) return;
+            if (probeBmp == null || probeBmp.Size != r.Size)
+            {
+                if (probeBmp != null) probeBmp.Dispose();
+                probeBmp = new Bitmap(r.Width, r.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                using (var g = Graphics.FromImage(probeBmp)) g.Clear(Color.FromArgb(1, 0, 0, 0));   // casi transparente: invisible, pero recibe el arrastre
+                dropProbe.Current = null;
+            }
+            dropProbe.Put(probeBmp, r.X, r.Y, 255);
+            if (!dropProbe.Visible) dropProbe.Show();
+            dropProbe.BringToTop();
+            probeOn = true;
+        }
+
+        void HideProbe()
+        {
+            if (!probeOn) return;
+            probeOn = false;
+            dropProbe.Hide();
+        }
+
+        void OnProbeDrag(object sender, DragEventArgs e)
+        {
+            if (Dropped(e.Data).Length > 0 && cfg.BarOn)
+            {
+                e.Effect = DragDropEffects.Copy;
+                HideProbe();
+                if (state == State.Closed) Open();          // se abre ya en modo "soltar aquí"
+                dragMode = true; dragReleased = DateTime.MinValue;
+            }
+            else
+            {
+                // carpetas, textos, archivos que no son juegos: se aparta y el escritorio funciona como siempre
+                e.Effect = DragDropEffects.None;
+                probeRejected = true;
+                HideProbe();
+            }
+        }
+
         void HookDrop(LayeredForm f)
         {
             f.AllowDrop = true;
@@ -1171,9 +1349,24 @@ namespace BarraJuegos
             return files == null ? new string[0] : files.Where(Library.IsGameFile).ToArray();
         }
 
+        // ¿el ratón está encima de la barra (la fila de juegos)? Solo ahí sale el + para soltar
+        bool OverBar(int x, int y)
+        {
+            int tol = (int)Painter.D(14);
+            var r = zone;
+            r.Inflate(tol, tol);
+            return r.Contains(x, y);
+        }
+
+        bool CursorOverBar()
+        {
+            Native.POINT cp;
+            return Native.GetCursorPos(out cp) && OverBar(cp.X, cp.Y);
+        }
+
         void OnDragOver(object sender, DragEventArgs e)
         {
-            bool ok = Dropped(e.Data).Length > 0;
+            bool ok = Dropped(e.Data).Length > 0 && OverBar(e.X, e.Y);
             e.Effect = ok ? DragDropEffects.Copy : DragDropEffects.None;
             if (ok && !dragMode) { dragMode = true; dragReleased = DateTime.MinValue; }
         }
@@ -1252,6 +1445,7 @@ namespace BarraJuegos
                 var w = new LayeredForm();
                 var h = w.Handle;
                 w.Owner = strip;
+                w.MouseDown += OnCardMouseDown;
                 w.MouseUp += OnCardMouseUp;
                 w.MouseWheel += OnWheel;
                 HookDrop(w);

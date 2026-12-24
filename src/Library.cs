@@ -45,6 +45,25 @@ namespace BarraJuegos
 
         public static void SaveOrder(string dir, IEnumerable<string> fileNames) { SaveLines(dir, OrderFile, fileNames); }
 
+        // mover en la barra la tarjeta d al hueco slot (lo..hi: su grupo, visibles u ocultos) y pasarlo al orden real:
+        // justo detrás del juego que le queda a la izquierda, o delante del de la derecha
+        public static List<string> MoveInOrder(List<string> names, List<string> bar, int d, int slot, int lo, int hi)
+        {
+            bar = new List<string>(bar);
+            names = new List<string>(names);
+            string moved = bar[d];
+            bar.RemoveAt(d);
+            bar.Insert(slot, moved);
+            Func<string, string, bool> eq = (a, b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
+            names.RemoveAll(nm => eq(nm, moved));
+            int at = -1;
+            if (slot - 1 >= lo) { int li = names.FindIndex(nm => eq(nm, bar[slot - 1])); if (li >= 0) at = li + 1; }
+            if (at < 0 && slot + 1 <= hi) { int ri = names.FindIndex(nm => eq(nm, bar[slot + 1])); if (ri >= 0) at = ri; }
+            if (at < 0) at = names.Count;
+            names.Insert(Math.Min(at, names.Count), moved);
+            return names;
+        }
+
         // Juegos ocultos: siguen en la barra, pero siempre detrás de la flecha (al final)
         public const string HiddenFile = "ocultos.txt";
 
