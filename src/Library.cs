@@ -64,6 +64,36 @@ namespace BarraJuegos
             return names;
         }
 
+        // Juegos que se abren como administrador (uno por línea, el nombre del archivo)
+        public const string AdminFile = "administrador.txt";
+
+        public static HashSet<string> ReadAdmin(string dir)
+        {
+            return new HashSet<string>(ReadLines(dir, AdminFile), StringComparer.OrdinalIgnoreCase);
+        }
+
+        public static void SetAdmin(string dir, string fileName, bool on)
+        {
+            var set = ReadAdmin(dir);
+            if (on) set.Add(fileName); else set.Remove(fileName);
+            var exist = new HashSet<string>(Files(dir).Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
+            var keep = set.Where(exist.Contains).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+            string p = Path.Combine(dir, AdminFile);
+            if (keep.Count == 0) { try { if (File.Exists(p)) File.Delete(p); } catch { } return; }
+            SaveLines(dir, AdminFile, keep);
+        }
+
+        // los .url (Steam, Epic, webs) los abre su launcher: Windows no deja abrirlos "como administrador"
+        public static bool CanRunAsAdmin(string path)
+        {
+            return !Path.GetExtension(path).Equals(".url", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsAdmin(string dir, string path)
+        {
+            return CanRunAsAdmin(path) && ReadAdmin(dir).Contains(Path.GetFileName(path));
+        }
+
         // Juegos ocultos: siguen en la barra, pero siempre detrás de la flecha (al final)
         public const string HiddenFile = "ocultos.txt";
 
@@ -345,6 +375,33 @@ namespace BarraJuegos
                 return bmp;
             }
             finally { Native.DeleteObject(hbmp); }
+        }
+    }
+
+    // Abre un juego: normal o, si lo marcaste con "Admin", como administrador.
+    // owner = una ventana tuya que esté delante: así el aviso de Windows sale encima y no escondido en la barra de tareas.
+    static class GameLauncher
+    {
+        public static bool Start(string path, string gamesDir, IntPtr owner)
+        {
+            bool admin = Library.IsAdmin(gamesDir, path);
+            var psi = new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) };
+            if (admin) { psi.Verb = "runas"; psi.ErrorDialog = false; psi.ErrorDialogParentHandle = owner; }
+            try { System.Diagnostics.Process.Start(psi); return true; }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                if (ex.NativeErrorCode == 1223) return false;      // dijiste "No" al aviso de Windows: no se abre
+                if (!admin) { Fail(path, ex); return false; }
+                // este no se deja abrir como administrador: se abre normal
+                try { psi.Verb = ""; System.Diagnostics.Process.Start(psi); return true; }
+                catch (Exception ex2) { Fail(path, ex2); return false; }
+            }
+            catch (Exception ex) { Fail(path, ex); return false; }
+        }
+
+        static void Fail(string path, Exception ex)
+        {
+            System.Windows.Forms.MessageBox.Show(L.T("No se pudo abrir:\n") + path + "\n\n" + ex.Message, Program.AppName);
         }
     }
 }

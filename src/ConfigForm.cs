@@ -25,6 +25,7 @@ namespace BarraJuegos
             public Bitmap Art;          // portada o icono original
             public bool IsCover, Tile;  // Tile: el icono ya es un cuadro opaco
             public bool Hidden;         // oculto: en la barra solo aparece tras la flecha
+            public bool Admin;          // se abre como administrador
             public Rectangle Bounds;    // zona visible del icono (sin márgenes transparentes)
             public Color Tint;          // color dominante
             public Bitmap Card, CardSel, CardDim;
@@ -293,11 +294,12 @@ namespace BarraJuegos
             string selPath = sel >= 0 && sel < games.Count ? games[sel].Path : null;
             FreeGames();
             var hiddenSet = Library.ReadHidden(dir);
+            var adminSet = Library.ReadAdmin(dir);
             var names = Library.ReadNames(dir);
             foreach (var f in Library.Files(dir))
             {
                 bool isCover;
-                var e = new Entry { Name = Library.DisplayName(names, f.Name), Path = f.FullName, Hidden = hiddenSet.Contains(f.Name) };
+                var e = new Entry { Name = Library.DisplayName(names, f.Name), Path = f.FullName, Hidden = hiddenSet.Contains(f.Name), Admin = adminSet.Contains(f.Name) };
                 e.Art = Library.LoadArt(dir, f, P(520), out isCover);
                 e.IsCover = isCover && e.Art != null;
                 if (e.Art != null && !e.IsCover)
@@ -770,7 +772,7 @@ namespace BarraJuegos
         Font TitleFont { get { return ShortWin ? fTitleS : TallWin ? fTitleL : fTitle; } }
         float TitleH { get { return ShortWin ? F(66) : TallWin ? F(102) : F(84); } }
         float HeroBottomCalc { get { return F(Outer) + F(62) + HeroGap + F(38) + TitleH + F(46); } }
-        static readonly string[] HeroIds = { "addbig", "play", "edit", "hide", "reset", "remove", "folder", "mleft", "mright" };
+        static readonly string[] HeroIds = { "addbig", "play", "edit", "hide", "admin", "reset", "remove", "folder", "mleft", "mright" };
 
         void DrawHero(Graphics g, int W)
         {
@@ -852,6 +854,12 @@ namespace BarraJuegos
             else bx = PillButton(g, "edit", bx, y, G("", "✎"), L.T("Cambiar imagen"), false) + F(12);
             if (compact) { RoundBtn(g, "hide", new RectangleF(bx, y, d, d), e.Hidden ? G("\uE890", "\u25C9") : G("\uED1A", "\u2298"), fIcon, e.Hidden); bx += d + F(12); }
             else bx = PillButton(g, "hide", bx, y, e.Hidden ? G("\uE890", "\u25C9") : G("\uED1A", "\u2298"), e.Hidden ? L.T("Mostrar") : L.T("Ocultar"), false) + F(12);
+            // abrir como administrador (solo este juego); los de Steam/Epic los abre su launcher, así que no lleva
+            if (Library.CanRunAsAdmin(e.Path))
+            {
+                if (compact) { RoundBtn(g, "admin", new RectangleF(bx, y, d, d), G("\uEA18", "\u25C8"), fIcon, e.Admin); bx += d + F(12); }
+                else bx = PillButton(g, "admin", bx, y, G("\uEA18", "\u25C8"), L.T("Admin"), e.Admin) + F(12);
+            }
             if (e.IsCover)
             {
                 RoundBtn(g, "reset", new RectangleF(bx, y, d, d), G("", "↺"), fIcon, false);
@@ -1106,6 +1114,15 @@ namespace BarraJuegos
         {
             base.OnDeactivate(e);
             if (renaming) CommitRename();   // si cambias de ventana, se guarda
+        }
+
+        void ToggleAdmin()
+        {
+            var e = Current;
+            if (e == null || !Library.CanRunAsAdmin(e.Path)) return;
+            Library.SetAdmin(dir, Path.GetFileName(e.Path), !e.Admin);
+            e.Admin = !e.Admin;
+            Invalidate();
         }
 
         void ToggleHidden()
@@ -1889,6 +1906,7 @@ namespace BarraJuegos
                 case "toggle": Startup.Enabled = !startupOn; startupOn = Startup.Enabled; break;
                 case "autoupd": cfg.AutoUpdate = !cfg.AutoUpdate; cfg.Save(); break;
                 case "autoimp": cfg.AutoImport = !cfg.AutoImport; cfg.Save(); if (cfg.AutoImport) ImportNow(); break;
+                case "admin": ToggleAdmin(); break;
                 case "simp": ImportNow(); break;
                 case "baron": cfg.BarOn = !cfg.BarOn; cfg.Save(); panelScroll = 0; break;
                 case "theme":
@@ -2066,28 +2084,36 @@ namespace BarraJuegos
 
         void Launch(Entry e)
         {
-            // si la barra está abierta, ella abre el juego (y apunta el tiempo aunque cierres esta ventana)
+            // Los marcados "Admin" los abre esta ventana (está delante, así el aviso de Windows sale encima);
+            // el resto lo abre la barra. En los dos casos la barra apunta el tiempo aunque cierres esta ventana.
+            bool admin = Library.IsAdmin(dir, e.Path);
+            if (admin)
+            {
+                if (!GameLauncher.Start(e.Path, dir, Handle)) return;
+                playFor = null;
+                if (!TellBar("T|" + e.Path)) Playtime.Track(dir, e.Path);
+                return;
+            }
+            if (TellBar(e.Path)) { playFor = null; return; }
+            if (GameLauncher.Start(e.Path, dir, Handle)) Playtime.Track(dir, e.Path);
+        }
+
+        // le manda un mensaje a la barra (si está abierta)
+        bool TellBar(string msg)
+        {
             try
             {
                 IntPtr w = Native.FindWindowEx((IntPtr)(-3), IntPtr.Zero, null, "GameBar_Lanzar");
-                if (w != IntPtr.Zero)
+                if (w == IntPtr.Zero) return false;
+                IntPtr mem = System.Runtime.InteropServices.Marshal.StringToHGlobalUni(msg);
+                try
                 {
-                    IntPtr mem = System.Runtime.InteropServices.Marshal.StringToHGlobalUni(e.Path);
-                    try
-                    {
-                        var cds = new Native.COPYDATASTRUCT { dwData = IntPtr.Zero, cbData = (e.Path.Length + 1) * 2, lpData = mem };
-                        if (Native.SendMessage(w, 0x004A, Handle, ref cds) == (IntPtr)1) { playFor = null; return; }
-                    }
-                    finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(mem); }
+                    var cds = new Native.COPYDATASTRUCT { dwData = IntPtr.Zero, cbData = (msg.Length + 1) * 2, lpData = mem };
+                    return Native.SendMessage(w, 0x004A, Handle, ref cds) == (IntPtr)1;
                 }
+                finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(mem); }
             }
-            catch { }
-            try
-            {
-                Process.Start(new ProcessStartInfo(e.Path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(e.Path) });
-                Playtime.Track(dir, e.Path);
-            }
-            catch (Exception ex) { MessageBox.Show(this, L.T("No se pudo abrir:\n") + e.Path + "\n\n" + ex.Message, Program.AppName); }
+            catch { return false; }
         }
 
         void OpenLocation(Entry e)
@@ -2116,6 +2142,7 @@ namespace BarraJuegos
             Library.RemoveCovers(dir, Path.GetFileNameWithoutExtension(e.Path));
             Library.SetName(dir, Path.GetFileName(e.Path), "");
             Library.SetHidden(dir, Path.GetFileName(e.Path), false);
+            Library.SetAdmin(dir, Path.GetFileName(e.Path), false);
             LoadGames();
         }
 

@@ -104,6 +104,7 @@ namespace BarraJuegos
             { "Oscuro", "Dark" },
             { "Claro", "Light" },
             { "Steam y Epic Games", "Steam & Epic Games" },
+            { "Admin", "Admin" },
             { "Añadir solos los juegos instalados", "Add installed games automatically" },
             { "Buscar juegos ahora", "Find games now" },
             { "No se encontró Steam ni Epic Games en este PC.", "Steam or Epic Games weren't found on this PC." },

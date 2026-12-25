@@ -12,8 +12,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("GameBar")]
 [assembly: System.Reflection.AssemblyProduct("GameBar")]
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.1.0")]
 
 namespace BarraJuegos
 {
@@ -1242,10 +1242,9 @@ namespace BarraJuegos
         // abre el juego y apunta el tiempo cuando se cierre (sin vigilar nada mientras tanto)
         public void LaunchGame(string path)
         {
-            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) }); }
-            catch (Exception ex) { MessageBox.Show(L.T("No se pudo abrir:\n") + path + "\n\n" + ex.Message, Program.AppName); return; }
-            Playtime.Track(gamesDir, path);
+            if (GameLauncher.Start(path, gamesDir, strip.Handle)) Playtime.Track(gamesDir, path);
         }
+
 
         // la ventana de ajustes le pide a la barra que abra los juegos (así el tiempo se cuenta aunque cierres la ventana)
         sealed class LaunchListener : NativeWindow
@@ -1264,11 +1263,15 @@ namespace BarraJuegos
                     try
                     {
                         var cds = (Native.COPYDATASTRUCT)Marshal.PtrToStructure(m.LParam, typeof(Native.COPYDATASTRUCT));
-                        string path = Marshal.PtrToStringUni(cds.lpData, cds.cbData / 2);
+                        string path = Marshal.PtrToStringUni(cds.lpData, cds.cbData / 2).TrimEnd('\0');
+                        // "T|ruta": la ventana ya abrió el juego (como administrador); aquí solo se cuenta el tiempo
+                        bool trackOnly = path.StartsWith("T|");
+                        if (trackOnly) path = path.Substring(2);
                         if (File.Exists(path) && string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)).TrimEnd('\\'), Path.GetFullPath(c.gamesDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                         {
                             var p = path;
-                            c.strip.BeginInvoke((MethodInvoker)delegate { c.LaunchGame(p); });
+                            if (trackOnly) c.strip.BeginInvoke((MethodInvoker)delegate { Playtime.Track(c.gamesDir, p); });
+                            else c.strip.BeginInvoke((MethodInvoker)delegate { c.LaunchGame(p); });
                             m.Result = (IntPtr)1;
                         }
                     }
