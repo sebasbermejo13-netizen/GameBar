@@ -15,6 +15,8 @@ Lanzador de juegos para Windows, **minimalista y estilo consola**. Lleva el rat�
 
 - **Barra de juegos** que sale desde el borde que elijas: tarjetas cuadradas o verticales, nombres, flechas y desplazamiento.
 - **Ventana de inicio estilo consola** (PS5 / Switch): jugar, cambiar carátula, renombrar, ocultar, ordenar arrastrando.
+- **Ordena también desde la barra**: mantén pulsado un juego y muévelo a un lado.
+- **Abrir como administrador, juego a juego**: botón **Admin** en los que lo necesiten.
 - **Juegos de Steam y Epic añadidos solos** (también con el launcher nuevo de Epic), con la carátula oficial de cada tienda. Si desinstalas uno, desaparece solo.
 - **Portadas que se actualizan solas**: cuando un juego estrena portada (nueva temporada de Fortnite, Apex…), GameBar pone la nueva. Si pusiste la tuya, no se toca.
 - **Tiempo de juego**: el de Steam y Epic lo leen de sus launchers; el resto lo apunta GameBar cuando cierras el juego.
@@ -75,8 +77,8 @@ Para que puedas comprobarlo tú mismo:
 - **El código es abierto**: todo está en la carpeta `src`. Si prefieres no fiarte del `.exe`, compílalo tú con `compilar.bat` (ver [sección 10](#10-compilar-desde-el-código)).
 - **Comprueba que el archivo no fue modificado**: en PowerShell ejecuta
   `Get-FileHash "GameBar.exe" -Algorithm SHA256`
-  y compara con este valor (versión 1.3.0):
-  `cd122e8fed4b8464f133fddeabc2e513d0a0e8a2cbadc362bdaff9602c0dea28`
+  y compara con este valor (versión 1.3.1):
+  `1ab3f5754d4eb2a6bc5f5706546df1e4fbc2afe69096464889e24293df76f752`
 - GameBar no pide permisos de administrador y no instala nada fuera de su carpeta. Solo se conecta a internet para mirar si hay una versión nueva en GitHub (puedes desactivarlo) y para descargar las carátulas de tus juegos de Steam y Epic.
 
 ---
@@ -88,7 +90,7 @@ Para que puedas comprobarlo tú mismo:
    - Botón **+** de la ventana.
    - **Steam y Epic**: se añaden solos (⚙ → GameBar → *Añadir solos los juegos instalados*).
 2. **Pon carátulas**: **Cambiar imagen** en la ventana (mejor verticales, 600×900). Las de Steam y Epic se ponen solas y se actualizan cuando el juego cambia de portada.
-3. **Organiza**: arrastra las tarjetas de la fila para ordenarlas, **Ocultar** para que un juego quede siempre tras la flecha, y clic en el **nombre** (o **F2**) para renombrarlo.
+3. **Organiza**: arrastra las tarjetas de la fila (o en la barra de arriba) para ordenarlas, **Ocultar** para que un juego quede siempre tras la flecha, y clic en el **nombre** (o **F2**) para renombrarlo. **Admin** hace que ese juego se abra como administrador (no hace falta en los de Steam y Epic).
 4. Lleva el ratón al **borde de arriba** de la pantalla (o el que elijas) con el escritorio a la vista: ¡ahí está tu barra!
 
 Atajos en la ventana:
@@ -175,6 +177,7 @@ barra_tareas.json           estilo de la barra de tareas (mismo formato que Tran
 Juegos\                     tus accesos directos y carátulas (Nombre.jpg / .png)
   orden.txt                 orden de los juegos
   ocultos.txt               juegos ocultos tras la flecha
+  administrador.txt         juegos que se abren como administrador
   nombres.txt               nombres personalizados
   importados.txt            juegos añadidos de Steam/Epic
   tiempo.txt                tiempo de juego (los que no son de Steam ni Epic)
